@@ -1,0 +1,22 @@
+name: AegisDependences
+version: 1.0.0
+main: com.aegis.dependences.AegisDependencesPlugin
+api-version: '1.21'
+author: Aegis
+description: Renderizado 3D de elitras y cosméticos de espalda/cola fijos al torso mediante ItemDisplay.
+softdepend: [ItemsAdder]
+
+commands:
+  cosmeticos:
+    description: Gestiona tus cosméticos equipados de espalda y cola.
+    aliases: [cosmetic, aegisdep, cola, alas]
+    usage: /cosmeticos [quitar [espalda|cola|todos]|ver|reload]
+    permission: aegisdependences.use
+
+permissions:
+  aegisdependences.use:
+    description: Permite equipar y gestionar cosméticos 3D.
+    default: true
+  aegisdependences.admin:
+    description: Permite recargar la configuración de AegisDependences.
+    default: op
