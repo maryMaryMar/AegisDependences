@@ -26,9 +26,9 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Gestiona entidades ItemDisplay sincronizadas exclusivamente al torso (bodyYaw, pitch=0) del jugador.
- * Aplica escala 0.625f en pivote 1.70m (agachado 1.42m) igual que CustomHeadLayer de Minecraft,
- * pero sin heredar jamás la inclinación ni giro de la cabeza.
+ * Gestiona entidades ItemDisplay montadas como pasajero del jugador (cero lag / cero flotación)
+ * y sincronizadas exclusivamente al torso (bodyYaw + 180°, pitch = 0) para quedar siempre detrás
+ * de la espalda/cintura y completamente fuera de la vista en primera persona.
  */
 public final class DisplayRigManager {
 
@@ -86,10 +86,6 @@ public final class DisplayRigManager {
         return equipped.computeIfAbsent(uuid, k -> new EquippedState());
     }
 
-    /**
-     * Si el jugador colocó una cola/mochila/ala 3D en el casco (por /hat, drag-and-drop o ItemsAdder),
-     * lo traslada automáticamente al slot virtual fijo al torso para evitar que gire con la mirada.
-     */
     public boolean migrateHelmetIfTorsoCosmetic(Player player) {
         ItemStack helmet = player.getInventory().getHelmet();
         if (helmet == null || helmet.getType().isAir()) {
@@ -237,71 +233,72 @@ public final class DisplayRigManager {
                 }
             }
 
-            float bodyYaw = player.getBodyYaw();
+            // +180° invierte el eje Z de ItemDisplayTransform.HEAD para que siempre apunte HACIA ATRÁS (espalda/cola)
+            float renderYaw = normalizeYaw(player.getBodyYaw() + 180f);
             boolean sneaking = player.isSneaking();
             boolean gliding = player.isGliding();
-            double yPivot = sneaking ? 1.42 : 1.70;
+            float yOffset = sneaking ? -0.14f : -0.12f;
             if (gliding) {
-                yPivot = 0.72;
-            } else if (player.isSwimming()) {
-                yPivot = 0.62;
+                yOffset = -0.35f;
             }
-
-            Location baseLoc = player.getLocation();
-            Location target = new Location(baseLoc.getWorld(), baseLoc.getX(), baseLoc.getY() + yPivot, baseLoc.getZ(), bodyYaw, 0f);
             Vector3f scale = new Vector3f(HEAD_LAYER_SCALE, HEAD_LAYER_SCALE, HEAD_LAYER_SCALE);
 
             if (ae.wings != null && ae.wings.isValid()) {
-                if (ae.wings.getWorld() != target.getWorld()) {
-                    refreshPlayer(player);
-                } else {
-                    float glideTilt = gliding ? (float) Math.toRadians(68.0) : (float) Math.toRadians(Math.sin(tickCounter * 0.14) * 1.4);
-                    ae.wings.setRotation(bodyYaw, 0f);
-                    ae.wings.teleport(target);
-                    ae.wings.setTransformation(new Transformation(
-                            new Vector3f(0f, gliding ? -0.10f : 0f, gliding ? -0.12f : 0f),
-                            new AxisAngle4f(glideTilt, 1f, 0f, 0f),
-                            scale,
-                            new AxisAngle4f(0f, 0f, 1f, 0f)
-                    ));
-                }
+                ensureMounted(player, ae.wings);
+                float glideTilt = gliding ? (float) Math.toRadians(-68.0) : (float) Math.toRadians(Math.sin(tickCounter * 0.14) * 1.4);
+                ae.wings.setRotation(renderYaw, 0f);
+                ae.wings.setTransformation(new Transformation(
+                        new Vector3f(0f, yOffset, gliding ? 0.14f : 0f),
+                        new AxisAngle4f(glideTilt, 1f, 0f, 0f),
+                        scale,
+                        new AxisAngle4f(0f, 0f, 1f, 0f)
+                ));
             }
 
             if (ae.back != null && ae.back.isValid()) {
-                if (ae.back.getWorld() != target.getWorld()) {
-                    refreshPlayer(player);
-                } else {
-                    float sway = (float) Math.toRadians(Math.sin(tickCounter * 0.12) * 1.0);
-                    ae.back.setRotation(bodyYaw, 0f);
-                    ae.back.teleport(target);
-                    ae.back.setTransformation(new Transformation(
-                            new Vector3f(0f, 0f, 0f),
-                            new AxisAngle4f(sway, 1f, 0f, 0f),
-                            scale,
-                            new AxisAngle4f(0f, 0f, 1f, 0f)
-                    ));
-                }
+                ensureMounted(player, ae.back);
+                float sway = (float) Math.toRadians(Math.sin(tickCounter * 0.12) * 1.0);
+                ae.back.setRotation(renderYaw, 0f);
+                ae.back.setTransformation(new Transformation(
+                        new Vector3f(0f, yOffset, 0f),
+                        new AxisAngle4f(sway, 1f, 0f, 0f),
+                        scale,
+                        new AxisAngle4f(0f, 0f, 1f, 0f)
+                ));
             }
 
             if (ae.tail != null && ae.tail.isValid()) {
-                if (ae.tail.getWorld() != target.getWorld()) {
-                    refreshPlayer(player);
-                } else {
-                    boolean moving = player.getVelocity().lengthSquared() > 0.002 || player.isSprinting();
-                    double speed = moving ? 0.28 : 0.10;
-                    float amp = moving ? 5.5f : 2.0f;
-                    float wag = (float) Math.toRadians(Math.sin(tickCounter * speed) * amp);
-                    ae.tail.setRotation(bodyYaw, 0f);
-                    ae.tail.teleport(target);
-                    ae.tail.setTransformation(new Transformation(
-                            new Vector3f(0f, 0f, 0f),
-                            new AxisAngle4f(wag, 0f, 1f, 0f),
-                            scale,
-                            new AxisAngle4f(0f, 0f, 0f, 1f)
-                    ));
-                }
+                ensureMounted(player, ae.tail);
+                boolean moving = player.getVelocity().lengthSquared() > 0.002 || player.isSprinting();
+                double speed = moving ? 0.28 : 0.10;
+                float amp = moving ? 5.5f : 2.0f;
+                float wag = (float) Math.toRadians(Math.sin(tickCounter * speed) * amp);
+                ae.tail.setRotation(renderYaw, 0f);
+                ae.tail.setTransformation(new Transformation(
+                        new Vector3f(0f, yOffset, 0f),
+                        new AxisAngle4f(wag, 0f, 1f, 0f),
+                        scale,
+                        new AxisAngle4f(0f, 0f, 0f, 1f)
+                ));
             }
         }
+    }
+
+    private void ensureMounted(Player player, ItemDisplay display) {
+        if (display.getWorld() != player.getWorld()) {
+            refreshPlayer(player);
+            return;
+        }
+        if (display.getVehicle() != player) {
+            player.addPassenger(display);
+        }
+    }
+
+    private static float normalizeYaw(float yaw) {
+        float y = yaw % 360f;
+        if (y >= 180f) y -= 360f;
+        if (y < -180f) y += 360f;
+        return y;
     }
 
     @Nullable
@@ -314,32 +311,37 @@ public final class DisplayRigManager {
         }
         if (current != null && current.isValid() && current.getWorld() == player.getWorld()) {
             current.setItemStack(item);
+            if (current.getVehicle() != player) {
+                player.addPassenger(current);
+            }
             return current;
         }
         if (current != null) {
             current.remove();
         }
-        Location spawnLoc = player.getLocation().add(0, 1.70, 0);
-        spawnLoc.setYaw(player.getBodyYaw());
+        Location spawnLoc = player.getLocation();
+        spawnLoc.setYaw(normalizeYaw(player.getBodyYaw() + 180f));
         spawnLoc.setPitch(0f);
-        return player.getWorld().spawn(spawnLoc, ItemDisplay.class, display -> {
-            display.setItemStack(item);
-            display.setItemDisplayTransform(ItemDisplay.ItemDisplayTransform.HEAD);
-            display.setBillboard(Display.Billboard.FIXED);
-            display.setTeleportDuration(1);
-            display.setInterpolationDuration(1);
-            display.setInterpolationDelay(0);
-            display.setPersistent(false);
-            display.setViewRange(0.85f);
-            display.setShadowRadius(0f);
-            display.setShadowStrength(0f);
-            display.setTransformation(new Transformation(
-                    new Vector3f(0f, 0f, 0f),
+        ItemDisplay display = player.getWorld().spawn(spawnLoc, ItemDisplay.class, d -> {
+            d.setItemStack(item);
+            d.setItemDisplayTransform(ItemDisplay.ItemDisplayTransform.HEAD);
+            d.setBillboard(Display.Billboard.FIXED);
+            d.setTeleportDuration(1);
+            d.setInterpolationDuration(1);
+            d.setInterpolationDelay(0);
+            d.setPersistent(false);
+            d.setViewRange(0.85f);
+            d.setShadowRadius(0f);
+            d.setShadowStrength(0f);
+            d.setTransformation(new Transformation(
+                    new Vector3f(0f, -0.12f, 0f),
                     new AxisAngle4f(0f, 0f, 1f, 0f),
                     new Vector3f(HEAD_LAYER_SCALE, HEAD_LAYER_SCALE, HEAD_LAYER_SCALE),
                     new AxisAngle4f(0f, 0f, 1f, 0f)
             ));
         });
+        player.addPassenger(display);
+        return display;
     }
 
     private static boolean isVisible(Player player) {
