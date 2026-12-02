@@ -7,6 +7,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.Sound;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
+import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
@@ -24,8 +25,8 @@ import org.bukkit.inventory.PlayerInventory;
 import java.util.Map;
 
 /**
- * Listener para equipar colas, mochilas, alas 3D y sombreros al hacer clic derecho,
- * además de sincronizar elitras automáticamente al equiparlas en el pecho.
+ * Intercepta clic derecho ANTES que ItemsAdder (LOWEST) y migra automáticamente cualquier cola/mochila/ala 3D
+ * que entre en el slot de casco (por /hat o inventario) hacia el slot fijo al torso.
  */
 public final class CosmeticListener implements Listener {
 
@@ -39,7 +40,7 @@ public final class CosmeticListener implements Listener {
         this.rigManager = rigManager;
     }
 
-    @EventHandler(priority = EventPriority.HIGH)
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = false)
     public void onRightClick(PlayerInteractEvent event) {
         if (event.getAction() != Action.RIGHT_CLICK_AIR && event.getAction() != Action.RIGHT_CLICK_BLOCK) {
             return;
@@ -63,6 +64,8 @@ public final class CosmeticListener implements Listener {
         }
 
         event.setCancelled(true);
+        event.setUseItemInHand(Event.Result.DENY);
+        event.setUseInteractedBlock(Event.Result.DENY);
         PlayerInventory inv = player.getInventory();
 
         if (slot == CosmeticSlot.HEAD_HAT) {
@@ -87,12 +90,17 @@ public final class CosmeticListener implements Listener {
     public void onArmorChange(PlayerArmorChangeEvent event) {
         if (event.getSlotType() == PlayerArmorChangeEvent.SlotType.CHEST) {
             Bukkit.getScheduler().runTask(plugin, () -> rigManager.refreshPlayer(event.getPlayer()));
+        } else if (event.getSlotType() == PlayerArmorChangeEvent.SlotType.HEAD) {
+            Bukkit.getScheduler().runTask(plugin, () -> rigManager.migrateHelmetIfTorsoCosmetic(event.getPlayer()));
         }
     }
 
     @EventHandler
     public void onJoin(PlayerJoinEvent event) {
-        Bukkit.getScheduler().runTaskLater(plugin, () -> rigManager.refreshPlayer(event.getPlayer()), 5L);
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            rigManager.migrateHelmetIfTorsoCosmetic(event.getPlayer());
+            rigManager.refreshPlayer(event.getPlayer());
+        }, 5L);
     }
 
     @EventHandler

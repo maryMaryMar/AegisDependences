@@ -2,20 +2,27 @@ package com.aegis.dependences;
 
 import org.bukkit.Material;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
 import org.jetbrains.annotations.Nullable;
 
 import java.lang.reflect.Method;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Puente ligero por reflexión hacia ItemsAdder sin acoplar dependencias externas en compilación.
+ * Puente ligero hacia ItemsAdder con respaldo directo por componentes Paper 1.21+
+ * (minecraft:custom_data -> itemsadder:{namespace,id}) para detección 100% infalible.
  */
 public final class ItemsAdderBridge {
 
     private static final Set<String> NON_WEARABLE_BLOCKS = Set.of(
             "bed_head", "headstone", "shower_head", "fountain_head"
     );
+
+    private static final Pattern IA_NS_ID_1 = Pattern.compile("itemsadder\\s*:\\s*\\{[^}]*id\\s*:\\s*\"([^\"]+)\"[^}]*namespace\\s*:\\s*\"([^\"]+)\"");
+    private static final Pattern IA_NS_ID_2 = Pattern.compile("itemsadder\\s*:\\s*\\{[^}]*namespace\\s*:\\s*\"([^\"]+)\"[^}]*id\\s*:\\s*\"([^\"]+)\"");
 
     private Method byItemStackMethod;
     private Method getInstanceMethod;
@@ -52,19 +59,37 @@ public final class ItemsAdderBridge {
         if (!available) {
             initReflection();
         }
-        if (!available) {
-            return null;
-        }
-        try {
-            Object cs = byItemStackMethod.invoke(null, item);
-            if (cs == null) {
-                return null;
+        if (available) {
+            try {
+                Object cs = byItemStackMethod.invoke(null, item);
+                if (cs != null) {
+                    Object id = getNamespacedIdMethod.invoke(cs);
+                    if (id != null) {
+                        return id.toString().toLowerCase(Locale.ROOT);
+                    }
+                }
+            } catch (Throwable ignored) {
             }
-            Object id = getNamespacedIdMethod.invoke(cs);
-            return id != null ? id.toString().toLowerCase(Locale.ROOT) : null;
-        } catch (Throwable ignored) {
-            return null;
         }
+        // Respaldo directo leyendo minecraft:custom_data desde ItemMeta#getAsComponentString()
+        ItemMeta meta = item.getItemMeta();
+        if (meta != null) {
+            try {
+                String comp = meta.getAsComponentString();
+                if (comp != null && comp.contains("itemsadder")) {
+                    Matcher m1 = IA_NS_ID_1.matcher(comp);
+                    if (m1.find()) {
+                        return (m1.group(2) + ":" + m1.group(1)).toLowerCase(Locale.ROOT);
+                    }
+                    Matcher m2 = IA_NS_ID_2.matcher(comp);
+                    if (m2.find()) {
+                        return (m2.group(1) + ":" + m2.group(2)).toLowerCase(Locale.ROOT);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
     }
 
     @Nullable

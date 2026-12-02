@@ -1,8 +1,11 @@
 package com.aegis.dependences;
 
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
+import org.bukkit.Sound;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Display;
@@ -23,10 +26,13 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Gestiona entidades ItemDisplay sincronizadas exclusivamente al torso (bodyYaw) del jugador.
- * Garantiza que alas 3D, colas y mochilas nunca roten con la mirada (pitch/head yaw) del jugador.
+ * Gestiona entidades ItemDisplay sincronizadas exclusivamente al torso (bodyYaw, pitch=0) del jugador.
+ * Aplica escala 0.625f en pivote 1.70m (agachado 1.42m) igual que CustomHeadLayer de Minecraft,
+ * pero sin heredar jamás la inclinación ni giro de la cabeza.
  */
 public final class DisplayRigManager {
+
+    private static final float HEAD_LAYER_SCALE = 0.625f;
 
     private final AegisDependencesPlugin plugin;
     private final ItemsAdderBridge bridge;
@@ -46,6 +52,7 @@ public final class DisplayRigManager {
     public void start() {
         loadAll();
         for (Player p : Bukkit.getOnlinePlayers()) {
+            migrateHelmetIfTorsoCosmetic(p);
             refreshPlayer(p);
         }
         tickTask = Bukkit.getScheduler().runTaskTimer(plugin, this::tickAll, 1L, 1L);
@@ -70,12 +77,45 @@ public final class DisplayRigManager {
         activeEntities.clear();
         loadAll();
         for (Player p : Bukkit.getOnlinePlayers()) {
+            migrateHelmetIfTorsoCosmetic(p);
             refreshPlayer(p);
         }
     }
 
     public EquippedState getState(UUID uuid) {
         return equipped.computeIfAbsent(uuid, k -> new EquippedState());
+    }
+
+    /**
+     * Si el jugador colocó una cola/mochila/ala 3D en el casco (por /hat, drag-and-drop o ItemsAdder),
+     * lo traslada automáticamente al slot virtual fijo al torso para evitar que gire con la mirada.
+     */
+    public boolean migrateHelmetIfTorsoCosmetic(Player player) {
+        ItemStack helmet = player.getInventory().getHelmet();
+        if (helmet == null || helmet.getType().isAir()) {
+            return false;
+        }
+        CosmeticSlot slot = bridge.classify(helmet);
+        if (slot != CosmeticSlot.TAIL && slot != CosmeticSlot.BACK) {
+            return false;
+        }
+        ItemStack previous = equipVirtual(player, slot, helmet);
+        if (helmet.getAmount() <= 1) {
+            player.getInventory().setHelmet(null);
+        } else {
+            helmet.setAmount(helmet.getAmount() - 1);
+            player.getInventory().setHelmet(helmet);
+        }
+        if (previous != null && !previous.getType().isAir()) {
+            Map<Integer, ItemStack> overflow = player.getInventory().addItem(previous);
+            for (ItemStack drop : overflow.values()) {
+                player.getWorld().dropItemNaturally(player.getLocation(), drop);
+            }
+        }
+        player.playSound(player.getLocation(), Sound.ITEM_ARMOR_EQUIP_LEATHER, 0.7f, 1.1f);
+        String label = (slot == CosmeticSlot.TAIL) ? "Cola fijada al torso" : "Cosmético fijado a la espalda";
+        player.sendActionBar(Component.text("✔ " + label + " (/cosmeticos quitar)", NamedTextColor.LIGHT_PURPLE));
+        return true;
     }
 
     @Nullable
@@ -164,13 +204,20 @@ public final class DisplayRigManager {
 
     private void tickAll() {
         tickCounter++;
+        boolean periodicCheck = (tickCounter % 5L) == 0L;
+
         for (Player player : Bukkit.getOnlinePlayers()) {
+            if (periodicCheck) {
+                migrateHelmetIfTorsoCosmetic(player);
+            }
+
             ActiveEntities ae = activeEntities.get(player.getUniqueId());
             if (ae == null) {
-                // Comprobar si lleva elitra puesta por primera vez (ej. /ia o plugin externo)
-                ItemStack chest = player.getInventory().getChestplate();
-                if (chest != null && !chest.getType().isAir() && bridge.classify(chest) == CosmeticSlot.ELYTRA_WINGS) {
-                    refreshPlayer(player);
+                if (periodicCheck) {
+                    ItemStack chest = player.getInventory().getChestplate();
+                    if (chest != null && !chest.getType().isAir() && bridge.classify(chest) == CosmeticSlot.ELYTRA_WINGS) {
+                        refreshPlayer(player);
+                    }
                 }
                 continue;
             }
@@ -178,8 +225,7 @@ public final class DisplayRigManager {
                 ae.despawnAll();
                 continue;
             }
-            // Verificar consistencia de elitra en pecho cada 5 ticks
-            if ((tickCounter % 5L) == 0L) {
+            if (periodicCheck) {
                 ItemStack chest = player.getInventory().getChestplate();
                 boolean shouldHaveWings = chest != null && bridge.classify(chest) == CosmeticSlot.ELYTRA_WINGS;
                 if (shouldHaveWings != (ae.wings != null && ae.wings.isValid())) {
@@ -194,27 +240,28 @@ public final class DisplayRigManager {
             float bodyYaw = player.getBodyYaw();
             boolean sneaking = player.isSneaking();
             boolean gliding = player.isGliding();
-            double yPivot = sneaking ? 1.24 : 1.52;
+            double yPivot = sneaking ? 1.42 : 1.70;
             if (gliding) {
-                yPivot = 0.65;
+                yPivot = 0.72;
             } else if (player.isSwimming()) {
-                yPivot = 0.55;
+                yPivot = 0.62;
             }
 
             Location baseLoc = player.getLocation();
             Location target = new Location(baseLoc.getWorld(), baseLoc.getX(), baseLoc.getY() + yPivot, baseLoc.getZ(), bodyYaw, 0f);
+            Vector3f scale = new Vector3f(HEAD_LAYER_SCALE, HEAD_LAYER_SCALE, HEAD_LAYER_SCALE);
 
             if (ae.wings != null && ae.wings.isValid()) {
                 if (ae.wings.getWorld() != target.getWorld()) {
                     refreshPlayer(player);
                 } else {
-                    float glideTilt = gliding ? (float) Math.toRadians(68.0) : (float) Math.toRadians(Math.sin(tickCounter * 0.14) * 1.6);
+                    float glideTilt = gliding ? (float) Math.toRadians(68.0) : (float) Math.toRadians(Math.sin(tickCounter * 0.14) * 1.4);
                     ae.wings.setRotation(bodyYaw, 0f);
                     ae.wings.teleport(target);
                     ae.wings.setTransformation(new Transformation(
-                            new Vector3f(0f, gliding ? -0.10f : 0f, gliding ? -0.15f : 0f),
+                            new Vector3f(0f, gliding ? -0.10f : 0f, gliding ? -0.12f : 0f),
                             new AxisAngle4f(glideTilt, 1f, 0f, 0f),
-                            new Vector3f(1f, 1f, 1f),
+                            scale,
                             new AxisAngle4f(0f, 0f, 1f, 0f)
                     ));
                 }
@@ -224,13 +271,13 @@ public final class DisplayRigManager {
                 if (ae.back.getWorld() != target.getWorld()) {
                     refreshPlayer(player);
                 } else {
-                    float sway = (float) Math.toRadians(Math.sin(tickCounter * 0.12) * 1.2);
+                    float sway = (float) Math.toRadians(Math.sin(tickCounter * 0.12) * 1.0);
                     ae.back.setRotation(bodyYaw, 0f);
                     ae.back.teleport(target);
                     ae.back.setTransformation(new Transformation(
                             new Vector3f(0f, 0f, 0f),
                             new AxisAngle4f(sway, 1f, 0f, 0f),
-                            new Vector3f(1f, 1f, 1f),
+                            scale,
                             new AxisAngle4f(0f, 0f, 1f, 0f)
                     ));
                 }
@@ -241,15 +288,15 @@ public final class DisplayRigManager {
                     refreshPlayer(player);
                 } else {
                     boolean moving = player.getVelocity().lengthSquared() > 0.002 || player.isSprinting();
-                    double speed = moving ? 0.30 : 0.10;
-                    float amp = moving ? 6.5f : 2.2f;
+                    double speed = moving ? 0.28 : 0.10;
+                    float amp = moving ? 5.5f : 2.0f;
                     float wag = (float) Math.toRadians(Math.sin(tickCounter * speed) * amp);
                     ae.tail.setRotation(bodyYaw, 0f);
                     ae.tail.teleport(target);
                     ae.tail.setTransformation(new Transformation(
                             new Vector3f(0f, 0f, 0f),
                             new AxisAngle4f(wag, 0f, 1f, 0f),
-                            new Vector3f(1f, 1f, 1f),
+                            scale,
                             new AxisAngle4f(0f, 0f, 0f, 1f)
                     ));
                 }
@@ -272,7 +319,7 @@ public final class DisplayRigManager {
         if (current != null) {
             current.remove();
         }
-        Location spawnLoc = player.getLocation().add(0, 1.52, 0);
+        Location spawnLoc = player.getLocation().add(0, 1.70, 0);
         spawnLoc.setYaw(player.getBodyYaw());
         spawnLoc.setPitch(0f);
         return player.getWorld().spawn(spawnLoc, ItemDisplay.class, display -> {
@@ -286,6 +333,12 @@ public final class DisplayRigManager {
             display.setViewRange(0.85f);
             display.setShadowRadius(0f);
             display.setShadowStrength(0f);
+            display.setTransformation(new Transformation(
+                    new Vector3f(0f, 0f, 0f),
+                    new AxisAngle4f(0f, 0f, 1f, 0f),
+                    new Vector3f(HEAD_LAYER_SCALE, HEAD_LAYER_SCALE, HEAD_LAYER_SCALE),
+                    new AxisAngle4f(0f, 0f, 1f, 0f)
+            ));
         });
     }
 
